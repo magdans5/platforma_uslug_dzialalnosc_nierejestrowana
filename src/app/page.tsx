@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 
@@ -10,7 +10,26 @@ type Category = {
   slug?: string;
 };
 
-const ND_MONTHLY_LIMIT_PLN = 2700; // orientacyjny próg do podglądu — dostosuj do aktualnych przepisów
+type RevenueSource = "PLATFORMA" | "POZA_PLATFORMA";
+
+type RevenueEntry = {
+  id: string;
+  provider_id: string;
+  booking_id: string | null;
+  amount: number;
+  earned_at: string;
+  source: RevenueSource | string | null;
+};
+
+const ND_MONTHLY_LIMIT_PLN = 2700; // orientacyjny próg podglądowy — dostosuj do aktualnych przepisów
+
+function getTodayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getCurrentYearMonth() {
+  return new Date().toISOString().slice(0, 7);
+}
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
@@ -21,7 +40,15 @@ export default function HomePage() {
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [dbStatus, setDbStatus] = useState<string>("Sprawdzanie połączenia...");
-  const [monthlyRevenue, setMonthlyRevenue] = useState<number>(0);
+
+  const [entries, setEntries] = useState<RevenueEntry[]>([]);
+  const [entriesLoading, setEntriesLoading] = useState(false);
+  const [entriesError, setEntriesError] = useState<string | null>(null);
+
+  const [amount, setAmount] = useState("");
+  const [earnedAt, setEarnedAt] = useState(getTodayIsoDate());
+  const [source, setSource] = useState<RevenueSource>("POZA_PLATFORMA");
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -36,7 +63,7 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    async function loadData() {
+    async function loadCategories() {
       const { data, error } = await supabase.from("categories").select("*");
       if (error) {
         setDbStatus(`Błąd bazy: ${error.message}`);
@@ -46,8 +73,41 @@ export default function HomePage() {
       }
     }
 
-    loadData();
+    loadCategories();
   }, []);
+
+  async function loadEntries(currentUser: User) {
+    setEntriesLoading(true);
+    setEntriesError(null);
+
+    const { data, error } = await supabase
+      .from("revenue_entries")
+      .select("id, provider_id, booking_id, amount, earned_at, source")
+      .eq("provider_id", currentUser.id)
+      .order("earned_at", { ascending: false });
+
+    if (error) {
+      setEntriesError(`Nie udało się pobrać wpisów: ${error.message}`);
+      setEntries([]);
+    } else {
+      setEntries(
+        (data ?? []).map((row) => ({
+          ...row,
+          amount: Number(row.amount) || 0,
+        }))
+      );
+    }
+
+    setEntriesLoading(false);
+  }
+
+  useEffect(() => {
+    if (!user) {
+      setEntries([]);
+      return;
+    }
+    loadEntries(user);
+  }, [user]);
 
   async function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -70,6 +130,62 @@ export default function HomePage() {
     await supabase.auth.signOut();
     setAuthMessage("Wylogowano.");
   }
+
+  async function handleAddEntry(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+
+    const numericAmount = Number(amount.replace(",", "."));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setEntriesError("Podaj kwotę większą od 0.");
+      return;
+    }
+
+    setSaving(true);
+    setEntriesError(null);
+
+    const { error } = await supabase.from("revenue_entries").insert({
+      provider_id: user.id,
+      booking_id: null,
+      amount: numericAmount,
+      earned_at: earnedAt,
+      source: source,
+    });
+
+    if (error) {
+      setEntriesError(`Błąd zapisu: ${error.message}`);
+    } else {
+      setAmount("");
+      await loadEntries(user);
+    }
+
+    setSaving(false);
+  }
+
+  async function handleDeleteEntry(id: string) {
+    if (!user) return;
+    setEntriesError(null);
+
+    const { error } = await supabase
+      .from("revenue_entries")
+      .delete()
+      .eq("id", id)
+      .eq("provider_id", user.id);
+
+    if (error) {
+      setEntriesError(`Nie udało się usunąć wpisu: ${error.message}`);
+    } else {
+      setEntries((prev) => prev.filter((item) => item.id !== id));
+    }
+  }
+
+  const currentMonth = getCurrentYearMonth();
+
+  const monthlyRevenue = useMemo(() => {
+    return entries
+      .filter((item) => item.earned_at?.startsWith(currentMonth))
+      .reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  }, [entries, currentMonth]);
 
   const remainingLimit = Math.max(0, ND_MONTHLY_LIMIT_PLN - monthlyRevenue);
   const progressPercent = Math.min(100, Math.round((monthlyRevenue / ND_MONTHLY_LIMIT_PLN) * 100));
@@ -146,35 +262,110 @@ export default function HomePage() {
             {authMessage ? <p className="text-sm text-neutral-700">{authMessage}</p> : null}
           </section>
         ) : (
-          <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-4">
-            <h2 className="text-lg font-semibold">Licznik działalności nierejestrowanej (podgląd)</h2>
-            <label className="block text-sm text-neutral-700">
-              Przychód w tym miesiącu (PLN):
+          <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-6">
+            <div className="space-y-3">
+              <h2 className="text-lg font-semibold">
+                Licznik działalności nierejestrowanej ({currentMonth})
+              </h2>
+              <div className="w-full bg-neutral-200 h-3 rounded-full overflow-hidden">
+                <div
+                  className="bg-neutral-900 h-full transition-all"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+              <p className="text-sm text-neutral-700">
+                Przychód w tym miesiącu: <strong>{monthlyRevenue.toFixed(2)} PLN</strong> |
+                Wykorzystano: <strong>{progressPercent}%</strong> | Pozostało do progu:{" "}
+                <strong>{remainingLimit.toFixed(2)} PLN</strong>
+              </p>
+            </div>
+
+            <form onSubmit={handleAddEntry} className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
                 type="number"
-                min={0}
-                value={monthlyRevenue}
-                onChange={(e) => setMonthlyRevenue(Number(e.target.value) || 0)}
-                className="mt-1 block w-48 border border-neutral-300 rounded px-3 py-1.5"
+                step="0.01"
+                min="0.01"
+                required
+                placeholder="Kwota (PLN)"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="border border-neutral-300 rounded px-3 py-2 text-sm"
               />
-            </label>
-            <div className="w-full bg-neutral-200 h-3 rounded-full overflow-hidden">
-              <div
-                className="bg-neutral-900 h-full transition-all"
-                style={{ width: `${progressPercent}%` }}
+              <input
+                type="date"
+                required
+                value={earnedAt}
+                onChange={(e) => setEarnedAt(e.target.value)}
+                className="border border-neutral-300 rounded px-3 py-2 text-sm"
               />
+              <select
+                value={source}
+                onChange={(e) => setSource(e.target.value as RevenueSource)}
+                className="border border-neutral-300 rounded px-3 py-2 text-sm bg-white"
+              >
+                <option value="POZA_PLATFORMA">Poza platformą</option>
+                <option value="PLATFORMA">Z platformy</option>
+              </select>
+              <button
+                type="submit"
+                disabled={saving}
+                className="bg-neutral-900 text-white rounded px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-50"
+              >
+                {saving ? "Zapisywanie..." : "Dodaj przychód"}
+              </button>
+            </form>
+
+            {entriesError ? <p className="text-sm text-red-600">{entriesError}</p> : null}
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-neutral-700">Twoje zapisane wpisy</h3>
+              {entriesLoading ? (
+                <p className="text-sm text-neutral-500">Ładowanie wpisów...</p>
+              ) : entries.length === 0 ? (
+                <p className="text-sm text-neutral-500">Brak wpisów w bazie.</p>
+              ) : (
+                <ul className="divide-y divide-neutral-200 border border-neutral-200 rounded-lg">
+                  {entries.map((entry) => {
+                    const sourceLabel =
+                      entry.source === "PLATFORMA"
+                        ? "Rezerwacja z platformy"
+                        : entry.source === "POZA_PLATFORMA"
+                          ? "Poza platformą"
+                          : entry.source || "Brak źródła";
+
+                    return (
+                      <li
+                        key={entry.id}
+                        className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm"
+                      >
+                        <div>
+                          <span className="font-medium">{Number(entry.amount).toFixed(2)} PLN</span>{" "}
+                          <span className="text-neutral-600">
+                            — {sourceLabel} ({entry.earned_at})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteEntry(entry.id)}
+                          className="text-xs text-red-600 hover:underline cursor-pointer"
+                        >
+                          Usuń
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-            <p className="text-sm text-neutral-700">
-              Wykorzystano: <strong>{progressPercent}%</strong> | Pozostało do progu:{" "}
-              <strong>{remainingLimit} PLN</strong>
-            </p>
           </section>
         )}
 
         <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-3">
           <h2 className="text-lg font-semibold">Kategorie z bazy</h2>
           {categories.length === 0 ? (
-            <p className="text-sm text-neutral-500">Brak rekordów w tabeli categories (lub pusta odpowiedź).</p>
+            <p className="text-sm text-neutral-500">
+              Brak rekordów w tabeli categories (lub pusta odpowiedź).
+            </p>
           ) : (
             <ul className="list-disc pl-5 text-sm space-y-1">
               {categories.map((cat) => (
