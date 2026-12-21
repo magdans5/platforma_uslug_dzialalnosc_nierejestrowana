@@ -21,6 +21,18 @@ type RevenueEntry = {
   source: RevenueSource | string | null;
 };
 
+type ServiceItem = {
+  id: string;
+  provider_id: string;
+  category_id: string | null;
+  title: string;
+  description: string | null;
+  price: number;
+  duration_min: number;
+  is_active: boolean;
+  created_at: string | null;
+};
+
 const ND_MONTHLY_LIMIT_PLN = 2700; // orientacyjny próg podglądowy — dostosuj do aktualnych przepisów
 
 function getTodayIsoDate() {
@@ -41,6 +53,7 @@ export default function HomePage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [dbStatus, setDbStatus] = useState<string>("Sprawdzanie połączenia...");
 
+  // Licznik ND
   const [entries, setEntries] = useState<RevenueEntry[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
   const [entriesError, setEntriesError] = useState<string | null>(null);
@@ -48,7 +61,20 @@ export default function HomePage() {
   const [amount, setAmount] = useState("");
   const [earnedAt, setEarnedAt] = useState(getTodayIsoDate());
   const [source, setSource] = useState<RevenueSource>("POZA_PLATFORMA");
-  const [saving, setSaving] = useState(false);
+  const [savingEntry, setSavingEntry] = useState(false);
+
+  // Oferty usług (services)
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [servicesLoading, setServicesLoading] = useState(false);
+  const [servicesError, setServicesError] = useState<string | null>(null);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("ALL");
+
+  const [serviceCategoryId, setServiceCategoryId] = useState<string>("");
+  const [serviceTitle, setServiceTitle] = useState("");
+  const [servicePrice, setServicePrice] = useState("");
+  const [serviceDuration, setServiceDuration] = useState("60");
+  const [serviceDescription, setServiceDescription] = useState("");
+  const [savingService, setSavingService] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -68,12 +94,45 @@ export default function HomePage() {
       if (error) {
         setDbStatus(`Błąd bazy: ${error.message}`);
       } else {
-        setCategories(data ?? []);
-        setDbStatus(`Połączono z Supabase (kategorii: ${data?.length ?? 0})`);
+        const list = data ?? [];
+        setCategories(list);
+        setDbStatus(`Połączono z Supabase (kategorii: ${list.length})`);
+        if (list.length > 0) {
+          setServiceCategoryId((prev) => prev || list[0].id);
+        }
       }
     }
 
     loadCategories();
+  }, []);
+
+  async function loadServices() {
+    setServicesLoading(true);
+    setServicesError(null);
+
+    const { data, error } = await supabase
+      .from("services")
+      .select("id, provider_id, category_id, title, description, price, duration_min, is_active, created_at")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      setServicesError(`Nie udało się pobrać usług: ${error.message}`);
+      setServices([]);
+    } else {
+      setServices(
+        (data ?? []).map((row) => ({
+          ...row,
+          price: Number(row.price) || 0,
+          duration_min: Number(row.duration_min) || 0,
+        }))
+      );
+    }
+
+    setServicesLoading(false);
+  }
+
+  useEffect(() => {
+    loadServices();
   }, []);
 
   async function loadEntries(currentUser: User) {
@@ -141,7 +200,7 @@ export default function HomePage() {
       return;
     }
 
-    setSaving(true);
+    setSavingEntry(true);
     setEntriesError(null);
 
     const { error } = await supabase.from("revenue_entries").insert({
@@ -159,7 +218,7 @@ export default function HomePage() {
       await loadEntries(user);
     }
 
-    setSaving(false);
+    setSavingEntry(false);
   }
 
   async function handleDeleteEntry(id: string) {
@@ -178,6 +237,90 @@ export default function HomePage() {
       setEntries((prev) => prev.filter((item) => item.id !== id));
     }
   }
+
+  async function handleAddService(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+
+    const trimmedTitle = serviceTitle.trim();
+    if (!trimmedTitle) {
+      setServicesError("Podaj tytuł usługi.");
+      return;
+    }
+
+    const numericPrice = Number(servicePrice.replace(",", "."));
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      setServicesError("Podaj cenę większą od 0.");
+      return;
+    }
+
+    const numericDuration = Number(serviceDuration);
+    if (!Number.isInteger(numericDuration) || numericDuration <= 0) {
+      setServicesError("Podaj czas trwania w minutach (liczba całkowita > 0).");
+      return;
+    }
+
+    const chosenCategory = serviceCategoryId || categories[0]?.id || null;
+    if (!chosenCategory) {
+      setServicesError("Brak kategorii w bazie.");
+      return;
+    }
+
+    setSavingService(true);
+    setServicesError(null);
+
+    const { error } = await supabase.from("services").insert({
+      provider_id: user.id,
+      category_id: chosenCategory,
+      title: trimmedTitle,
+      description: serviceDescription.trim() || null,
+      price: numericPrice,
+      duration_min: numericDuration,
+      is_active: true,
+    });
+
+    if (error) {
+      setServicesError(`Błąd zapisu usługi: ${error.message}`);
+    } else {
+      setServiceTitle("");
+      setServicePrice("");
+      setServiceDuration("60");
+      setServiceDescription("");
+      await loadServices();
+    }
+
+    setSavingService(false);
+  }
+
+  async function handleDeleteService(id: string) {
+    if (!user) return;
+    setServicesError(null);
+
+    const { error } = await supabase
+      .from("services")
+      .delete()
+      .eq("id", id)
+      .eq("provider_id", user.id);
+
+    if (error) {
+      setServicesError(`Nie udało się usunąć usługi: ${error.message}`);
+    } else {
+      setServices((prev) => prev.filter((item) => item.id !== id));
+    }
+  }
+
+  const categoryNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const cat of categories) {
+      map.set(cat.id, cat.name ?? cat.slug ?? cat.id);
+    }
+    return map;
+  }, [categories]);
+
+  const filteredServices = useMemo(() => {
+    if (selectedCategoryId === "ALL") return services;
+    return services.filter((srv) => srv.category_id === selectedCategoryId);
+  }, [services, selectedCategoryId]);
 
   const currentMonth = getCurrentYearMonth();
 
@@ -262,115 +405,249 @@ export default function HomePage() {
             {authMessage ? <p className="text-sm text-neutral-700">{authMessage}</p> : null}
           </section>
         ) : (
-          <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-6">
-            <div className="space-y-3">
-              <h2 className="text-lg font-semibold">
-                Licznik działalności nierejestrowanej ({currentMonth})
-              </h2>
-              <div className="w-full bg-neutral-200 h-3 rounded-full overflow-hidden">
-                <div
-                  className="bg-neutral-900 h-full transition-all"
-                  style={{ width: `${progressPercent}%` }}
-                />
+          <>
+            <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-6">
+              <div className="space-y-3">
+                <h2 className="text-lg font-semibold">
+                  Licznik działalności nierejestrowanej ({currentMonth})
+                </h2>
+                <div className="w-full bg-neutral-200 h-3 rounded-full overflow-hidden">
+                  <div
+                    className="bg-neutral-900 h-full transition-all"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+                <p className="text-sm text-neutral-700">
+                  Przychód w tym miesiącu: <strong>{monthlyRevenue.toFixed(2)} PLN</strong> |
+                  Wykorzystano: <strong>{progressPercent}%</strong> | Pozostało do progu:{" "}
+                  <strong>{remainingLimit.toFixed(2)} PLN</strong>
+                </p>
               </div>
-              <p className="text-sm text-neutral-700">
-                Przychód w tym miesiącu: <strong>{monthlyRevenue.toFixed(2)} PLN</strong> |
-                Wykorzystano: <strong>{progressPercent}%</strong> | Pozostało do progu:{" "}
-                <strong>{remainingLimit.toFixed(2)} PLN</strong>
-              </p>
-            </div>
 
-            <form onSubmit={handleAddEntry} className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                placeholder="Kwota (PLN)"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className="border border-neutral-300 rounded px-3 py-2 text-sm"
-              />
-              <input
-                type="date"
-                required
-                value={earnedAt}
-                onChange={(e) => setEarnedAt(e.target.value)}
-                className="border border-neutral-300 rounded px-3 py-2 text-sm"
-              />
-              <select
-                value={source}
-                onChange={(e) => setSource(e.target.value as RevenueSource)}
-                className="border border-neutral-300 rounded px-3 py-2 text-sm bg-white"
-              >
-                <option value="POZA_PLATFORMA">Poza platformą</option>
-                <option value="PLATFORMA">Z platformy</option>
-              </select>
-              <button
-                type="submit"
-                disabled={saving}
-                className="bg-neutral-900 text-white rounded px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-50"
-              >
-                {saving ? "Zapisywanie..." : "Dodaj przychód"}
-              </button>
-            </form>
+              <form onSubmit={handleAddEntry} className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  placeholder="Kwota (PLN)"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm"
+                />
+                <input
+                  type="date"
+                  required
+                  value={earnedAt}
+                  onChange={(e) => setEarnedAt(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm"
+                />
+                <select
+                  value={source}
+                  onChange={(e) => setSource(e.target.value as RevenueSource)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm bg-white"
+                >
+                  <option value="POZA_PLATFORMA">Poza platformą</option>
+                  <option value="PLATFORMA">Z platformy</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={savingEntry}
+                  className="bg-neutral-900 text-white rounded px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {savingEntry ? "Zapisywanie..." : "Dodaj przychód"}
+                </button>
+              </form>
 
-            {entriesError ? <p className="text-sm text-red-600">{entriesError}</p> : null}
+              {entriesError ? <p className="text-sm text-red-600">{entriesError}</p> : null}
 
-            <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-neutral-700">Twoje zapisane wpisy</h3>
-              {entriesLoading ? (
-                <p className="text-sm text-neutral-500">Ładowanie wpisów...</p>
-              ) : entries.length === 0 ? (
-                <p className="text-sm text-neutral-500">Brak wpisów w bazie.</p>
-              ) : (
-                <ul className="divide-y divide-neutral-200 border border-neutral-200 rounded-lg">
-                  {entries.map((entry) => {
-                    const sourceLabel =
-                      entry.source === "PLATFORMA"
-                        ? "Rezerwacja z platformy"
-                        : entry.source === "POZA_PLATFORMA"
-                          ? "Poza platformą"
-                          : entry.source || "Brak źródła";
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-neutral-700">Twoje zapisane wpisy</h3>
+                {entriesLoading ? (
+                  <p className="text-sm text-neutral-500">Ładowanie wpisów...</p>
+                ) : entries.length === 0 ? (
+                  <p className="text-sm text-neutral-500">Brak wpisów w bazie.</p>
+                ) : (
+                  <ul className="divide-y divide-neutral-200 border border-neutral-200 rounded-lg">
+                    {entries.map((entry) => {
+                      const sourceLabel =
+                        entry.source === "PLATFORMA"
+                          ? "Rezerwacja z platformy"
+                          : entry.source === "POZA_PLATFORMA"
+                            ? "Poza platformą"
+                            : entry.source || "Brak źródła";
 
-                    return (
-                      <li
-                        key={entry.id}
-                        className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm"
-                      >
-                        <div>
-                          <span className="font-medium">{Number(entry.amount).toFixed(2)} PLN</span>{" "}
-                          <span className="text-neutral-600">
-                            — {sourceLabel} ({entry.earned_at})
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteEntry(entry.id)}
-                          className="text-xs text-red-600 hover:underline cursor-pointer"
+                      return (
+                        <li
+                          key={entry.id}
+                          className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm"
                         >
-                          Usuń
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </section>
+                          <div>
+                            <span className="font-medium">
+                              {Number(entry.amount).toFixed(2)} PLN
+                            </span>{" "}
+                            <span className="text-neutral-600">
+                              — {sourceLabel} ({entry.earned_at})
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEntry(entry.id)}
+                            className="text-xs text-red-600 hover:underline cursor-pointer"
+                          >
+                            Usuń
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </section>
+
+            <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-5">
+              <div>
+                <h2 className="text-lg font-semibold">Dodaj ofertę usługi</h2>
+                <p className="text-sm text-neutral-600">
+                  Zapisze się w tabeli <code>services</code> i pojawi w katalogu poniżej.
+                </p>
+              </div>
+
+              <form onSubmit={handleAddService} className="grid grid-cols-1 md:grid-cols-6 gap-3">
+                <select
+                  value={serviceCategoryId}
+                  onChange={(e) => setServiceCategoryId(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm bg-white md:col-span-2"
+                >
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name ?? cat.slug ?? cat.id}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  required
+                  placeholder="Nazwa usługi (np. Sprzątanie 2 pokoje)"
+                  value={serviceTitle}
+                  onChange={(e) => setServiceTitle(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm md:col-span-4"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  placeholder="Cena (PLN)"
+                  value={servicePrice}
+                  onChange={(e) => setServicePrice(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm md:col-span-2"
+                />
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  required
+                  placeholder="Czas (min)"
+                  value={serviceDuration}
+                  onChange={(e) => setServiceDuration(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm md:col-span-2"
+                />
+                <button
+                  type="submit"
+                  disabled={savingService}
+                  className="bg-neutral-900 text-white rounded px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-50 md:col-span-2"
+                >
+                  {savingService ? "Zapisywanie..." : "Dodaj usługę"}
+                </button>
+                <textarea
+                  rows={2}
+                  placeholder="Krótki opis usługi (opcjonalnie)"
+                  value={serviceDescription}
+                  onChange={(e) => setServiceDescription(e.target.value)}
+                  className="border border-neutral-300 rounded px-3 py-2 text-sm md:col-span-6"
+                />
+              </form>
+
+              {servicesError ? <p className="text-sm text-red-600">{servicesError}</p> : null}
+            </section>
+          </>
         )}
 
-        <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-3">
-          <h2 className="text-lg font-semibold">Kategorie z bazy</h2>
-          {categories.length === 0 ? (
-            <p className="text-sm text-neutral-500">
-              Brak rekordów w tabeli categories (lub pusta odpowiedź).
-            </p>
-          ) : (
-            <ul className="list-disc pl-5 text-sm space-y-1">
+        <section className="bg-white p-6 rounded-xl border border-neutral-200 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <h2 className="text-lg font-semibold">Katalog usług</h2>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId("ALL")}
+                className={`px-2.5 py-1 rounded text-xs cursor-pointer ${
+                  selectedCategoryId === "ALL"
+                    ? "bg-neutral-900 text-white"
+                    : "bg-neutral-100 text-neutral-700"
+                }`}
+              >
+                Wszystkie ({services.length})
+              </button>
               {categories.map((cat) => (
-                <li key={cat.id}>{cat.name ?? cat.slug ?? cat.id}</li>
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryId(cat.id)}
+                  className={`px-2.5 py-1 rounded text-xs cursor-pointer ${
+                    selectedCategoryId === cat.id
+                      ? "bg-neutral-900 text-white"
+                      : "bg-neutral-100 text-neutral-700"
+                  }`}
+                >
+                  {cat.name ?? cat.slug ?? cat.id}
+                </button>
               ))}
+            </div>
+          </div>
+
+          {servicesLoading ? (
+            <p className="text-sm text-neutral-500">Ładowanie usług...</p>
+          ) : filteredServices.length === 0 ? (
+            <p className="text-sm text-neutral-500">Brak usług w wybranej kategorii.</p>
+          ) : (
+            <ul className="divide-y divide-neutral-200 border border-neutral-200 rounded-lg">
+              {filteredServices.map((srv) => {
+                const isOwner = user?.id === srv.provider_id;
+                const catLabel =
+                  (srv.category_id && categoryNameById.get(srv.category_id)) || "Bez kategorii";
+
+                return (
+                  <li
+                    key={srv.id}
+                    className="flex items-start justify-between gap-4 px-4 py-3 text-sm"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{srv.title}</span>
+                        <span className="text-xs px-2 py-0.5 rounded bg-neutral-100 text-neutral-600">
+                          {catLabel}
+                        </span>
+                        <span className="text-xs font-medium text-neutral-800">
+                          {Number(srv.price).toFixed(2)} PLN · {srv.duration_min} min
+                        </span>
+                      </div>
+                      {srv.description ? (
+                        <p className="text-neutral-600">{srv.description}</p>
+                      ) : null}
+                    </div>
+                    {isOwner ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteService(srv.id)}
+                        className="text-xs text-red-600 hover:underline cursor-pointer shrink-0"
+                      >
+                        Usuń
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
