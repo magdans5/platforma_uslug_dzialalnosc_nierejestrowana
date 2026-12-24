@@ -9,14 +9,34 @@ import { supabase } from "@/lib/supabase";
 export default function Navbar() {
   const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
+  const [role, setRole] = useState<"client" | "provider" | null>(null);
 
   useEffect(() => {
+    async function loadRole(currentUser: User | null) {
+      if (!currentUser) {
+        setRole(null);
+        return;
+      }
+
+      const { data } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", currentUser.id)
+        .maybeSingle();
+
+      setRole(data?.role === "provider" ? "provider" : "client");
+    }
+
     supabase.auth.getSession().then(({ data }) => {
-      setUser(data.session?.user ?? null);
+      const currentUser = data.session?.user ?? null;
+      setUser(currentUser);
+      loadRole(currentUser);
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      const currentUser = session?.user ?? null;
+      setUser(currentUser);
+      loadRole(currentUser);
     });
 
     return () => listener.subscription.unsubscribe();
@@ -47,16 +67,20 @@ export default function Navbar() {
             <Link href="/moje-rezerwacje" className={linkClass("/moje-rezerwacje")}>
               Moje rezerwacje
             </Link>
-            <Link href="/panel" className={linkClass("/panel")}>
-              Panel wykonawczyni
-            </Link>
+            {role === "provider" ? (
+              <Link href="/panel" className={linkClass("/panel")}>
+                Panel wykonawczyni
+              </Link>
+            ) : null}
           </nav>
         </div>
 
         <div className="flex items-center gap-3">
           {user ? (
             <>
-              <span className="hidden md:inline text-xs text-neutral-500">{user.email}</span>
+              <span className="hidden md:inline text-xs text-neutral-500">
+                {user.email} ({role === "provider" ? "Wykonawczyni" : "Klientka"})
+              </span>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -84,9 +108,11 @@ export default function Navbar() {
         <Link href="/moje-rezerwacje" className={linkClass("/moje-rezerwacje")}>
           Rezerwacje
         </Link>
-        <Link href="/panel" className={linkClass("/panel")}>
-          Panel wykonawczyni
-        </Link>
+        {role === "provider" ? (
+          <Link href="/panel" className={linkClass("/panel")}>
+            Panel wykonawczyni
+          </Link>
+        ) : null}
       </nav>
     </header>
   );
