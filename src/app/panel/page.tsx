@@ -25,7 +25,15 @@ type ServiceItem = {
 
 function buildTomorrowDatetimeLocal(): string {
   const now = new Date();
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, now.getHours() + 1, 0, 0, 0);
+  const tomorrow = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    now.getHours() + 1,
+    0,
+    0,
+    0
+  );
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T${pad(tomorrow.getHours())}:00`;
 }
