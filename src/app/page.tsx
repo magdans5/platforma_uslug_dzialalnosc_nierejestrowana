@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -23,11 +23,19 @@ type ServiceItem = {
   created_at: string | null;
 };
 
-function getDefaultBookingDatetime() {
-  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  d.setMinutes(0, 0, 0);
+function buildTomorrowDatetimeLocal(): string {
+  const now = new Date();
+  const tomorrow = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    now.getHours() + 1,
+    0,
+    0,
+    0
+  );
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+  return `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T${pad(tomorrow.getHours())}:00`;
 }
 
 export default function HomePage() {
@@ -38,9 +46,13 @@ export default function HomePage() {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("ALL");
 
   const [bookingServiceId, setBookingServiceId] = useState<string | null>(null);
-  const [bookingScheduledAt, setBookingScheduledAt] = useState(getDefaultBookingDatetime());
+  const [bookingScheduledAt, setBookingScheduledAt] = useState<string>("");
   const [savingBooking, setSavingBooking] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBookingScheduledAt(buildTomorrowDatetimeLocal());
+  }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -101,7 +113,7 @@ export default function HomePage() {
 
   async function handleCreateBooking(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || !activeBookingService) return;
+    if (!user || !activeBookingService || !bookingScheduledAt) return;
 
     setSavingBooking(true);
     setMessage(null);
@@ -249,6 +261,7 @@ export default function HomePage() {
                         type="button"
                         onClick={() => {
                           setMessage(null);
+                          setBookingScheduledAt((prev) => prev || buildTomorrowDatetimeLocal());
                           setBookingServiceId(srv.id);
                         }}
                         className="px-4 py-2 rounded bg-neutral-900 text-white text-sm font-medium cursor-pointer"
