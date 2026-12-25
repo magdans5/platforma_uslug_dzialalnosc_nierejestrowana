@@ -22,8 +22,8 @@ type ServiceItem = {
   is_active: boolean;
 };
 
-function getDefaultBookingDatetime() {
-  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+function formatTomorrowLocalInput(baseMs: number) {
+  const d = new Date(baseMs + 24 * 60 * 60 * 1000);
   d.setMinutes(0, 0, 0);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
@@ -44,7 +44,7 @@ export default function HomePage() {
   const [bookingMessage, setBookingMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setScheduledAt(getDefaultBookingDatetime());
+    setScheduledAt(formatTomorrowLocalInput(new Date().getTime()));
   }, []);
 
   useEffect(() => {
@@ -113,7 +113,7 @@ export default function HomePage() {
   function openBooking(service: ServiceItem) {
     setBookingService(service);
     setBookingMessage(null);
-    setScheduledAt(getDefaultBookingDatetime());
+    setScheduledAt(formatTomorrowLocalInput(new Date().getTime()));
   }
 
   async function handleConfirmBooking(e: React.FormEvent) {
